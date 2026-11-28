@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 globalThis.localStorage = { getItem: () => null, setItem: () => {} };
 const { normalizeCourse, normalizePhone } = await import('../web/js/profile.js');
 
-const COURSES = ['נג', 'פ"ז', 'ס׳', 'כג', 'טו', 'אב', 'סימולטורית', '132-ח', '115', 'קק״צ אפריל 5', ' 96 ', ''];
+const COURSES = ['נג', 'פ"ז', 'ס׳', 'ס”ב', 'כג', 'טו', 'אב', 'סימולטורית', '132-ח', '115', 'קק״צ אפריל 5', ' 96 ', ''];
 const PHONES = ['054-817-8711', '+972 54 817 8711', '00972548178711', '050', '', '(052) 555-1234'];
 
 const python = `
