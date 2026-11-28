@@ -4,7 +4,7 @@
 Usage:
     1. In the Google Sheet: File → Download → Comma-separated values (.csv)
     2. python3 scripts/import_sheet.py members.csv > import.sql
-       (if the headers changed, edit COLUMN_MAP below; the script prints the real headers on mismatch)
+       (the sheet and the form export are both recognized; for another layout add it to SOURCES below)
     3. Supabase → SQL Editor → paste import.sql → Run.
 
 By default the script stops and lists every problem (missing email, unreadable phone, a LinkedIn cell that holds
@@ -22,31 +22,32 @@ import sys
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlsplit
 
-# ──────────────── Sheet header row → members column (None = the sheet has no such column) ────────────────
-COLUMN_MAP = {
-    "full_name": "Full name",
-    "course": "Course",
-    "job_title": "Current role",
-    "company": "Company",
-    "bio": "Few Words About Myself",
-    "seeking": "Seeking for",
-    "email": "Email Address",
-    "phone": "Phone",
-    "linkedin_url": "Linkedin",
-    "contact_prefs": "Preferred Communication Method",
-    "education": "Education",
-    "timestamp": None,
-    "field": None,
-    "seniority": None,
-    "location": None,
-    "skills": None,
-    "offers": None,
-    "looking_for_job": None,
+# ──────────────── Known CSV layouts: header text → members column (None = not in this layout) ────────────────
+# The layout is detected from the header row (extra spaces in headers are ignored). Add a layout if the export changes.
+_NO_OPTIONAL = {"field": None, "seniority": None, "location": None, "skills": None, "offers": None, "looking_for_job": None}
+SOURCES = {
+    # The curated "members" sheet.
+    "sheet": {
+        "timestamp_format": None,
+        "columns": {
+            "full_name": "Full name", "course": "Course", "job_title": "Current role", "company": "Company",
+            "bio": "Few Words About Myself", "seeking": "Seeking for", "email": "Email Address", "phone": "Phone",
+            "linkedin_url": "Linkedin", "contact_prefs": "Preferred Communication Method", "education": "Education",
+            "timestamp": None, **_NO_OPTIONAL,
+        },
+    },
+    # The Google Form's "Form Responses 1" export. Google writes US-style timestamps: 9/26/2023 16:41:14.
+    "form": {
+        "timestamp_format": "%m/%d/%Y %H:%M:%S",
+        "columns": {
+            "full_name": "Full Name (in English)", "course": "Course number", "job_title": "Current role (in English)",
+            "company": "Company (in English)", "bio": "Few word about myself", "seeking": "Seeking for",
+            "email": "Email (Only Gmail)", "phone": "Phone number", "linkedin_url": "Linkedin address",
+            "contact_prefs": None, "education": None, "timestamp": "Timestamp", **_NO_OPTIONAL,
+        },
+    },
 }
 REQUIRED = ("email", "full_name")
-
-# Only used if COLUMN_MAP["timestamp"] is set. Google Forms uses the owner's locale, e.g. 27/11/2025 10:30:15.
-TIMESTAMP_FORMATS = ["%d/%m/%Y %H:%M:%S", "%m/%d/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"]
 
 # Cell values that mean "nothing here".
 EMPTY_MARKERS = {"", "-", "--", "—", "n/a", "na", "none", "אין"}
@@ -106,7 +107,7 @@ def normalize_course(raw):
     """Same rules as normalizeCourse in web/js/profile.js: a Hebrew numeral (נג, פ"ז, ס׳) becomes its number;
     anything else (115, 132-ח, סימולטורית) is kept as written. A numeral has 1–4 letters in non-increasing value."""
     text = raw.strip()
-    letters = re.sub("[\"'׳״]", "", text)
+    letters = re.sub("[\"'׳״“”‘’]", "", text)
     if re.fullmatch(r"[א-ת]{1,4}", letters):
         values = [HEBREW_LETTER_VALUES[letter] for letter in letters]
         if all(a >= b for a, b in zip(values, values[1:])):
@@ -144,23 +145,16 @@ def parse_contact_prefs(raw):
     return sorted(key for key, words in CONTACT_KEYWORDS.items() if any(word in text for word in words))
 
 
-def parse_timestamp(raw):
-    for fmt in TIMESTAMP_FORMATS:
-        if re.fullmatch(_format_regex(fmt), raw):
-            return datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc)
-    return None
+def parse_timestamp(raw, source):
+    return datetime.strptime(raw, source["timestamp_format"]).replace(tzinfo=timezone.utc)
 
 
-def _format_regex(fmt):
-    pattern = re.escape(fmt)
-    for directive, regex in (("%d", r"\d{1,2}"), ("%m", r"\d{1,2}"), ("%Y", r"\d{4}"),
-                             ("%H", r"\d{1,2}"), ("%M", r"\d{2}"), ("%S", r"\d{2}")):
-        pattern = pattern.replace(re.escape(directive), regex)
-    return pattern
+def normalize_header(header):
+    return " ".join(header.split())
 
 
-def read_cell(row, column):
-    header = COLUMN_MAP[column]
+def read_cell(source, row, column):
+    header = source["columns"][column]
     if header is None:
         return ""
     value = row[header].strip()
@@ -177,78 +171,77 @@ def map_choice(raw, mapping, label, report):
     return mapping[key]
 
 
-def limited_text(row, column, report):
-    value = read_cell(row, column)
+def limited_text(source, row, column, report):
+    value = read_cell(source, row, column)
     if len(value) > LIMITS[column]:
         report.value.append(f"{column} is longer than {LIMITS[column]} characters")
         return None
     return value or None
 
 
-def convert_row(row, line):
+def convert_row(source, row, line):
     """Returns (member or None, report)."""
     report = RowReport(line)
-    email = read_cell(row, "email").lower()
-    full_name = read_cell(row, "full_name")
+    email = read_cell(source, row, "email").lower()
+    full_name = read_cell(source, row, "full_name")
     if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) is None:
         report.fatal.append(f'missing or invalid email "{email}"')
     if full_name == "":
         report.fatal.append("missing full name")
 
-    phone_raw = read_cell(row, "phone")
+    phone_raw = read_cell(source, row, "phone")
     phone, phone_ok = normalize_phone(phone_raw)
     if not phone_ok:
         report.value.append(f'unreadable phone "{phone_raw}"')
 
-    linkedin_raw = read_cell(row, "linkedin_url")
+    linkedin_raw = read_cell(source, row, "linkedin_url")
     linkedin, linkedin_ok = clean_linkedin(linkedin_raw) if linkedin_raw else (None, True)
     if not linkedin_ok:
         report.value.append(f'LinkedIn cell is not a profile link: "{linkedin_raw}"')
 
     updated_at = None
-    timestamp_raw = read_cell(row, "timestamp")
+    timestamp_raw = read_cell(source, row, "timestamp")
     if timestamp_raw:
-        updated_at = parse_timestamp(timestamp_raw)
-        if updated_at is None:
-            report.value.append(f'unrecognized timestamp "{timestamp_raw}" (adjust TIMESTAMP_FORMATS)')
+        updated_at = parse_timestamp(timestamp_raw, source)
 
     offers = [map_choice(part.strip(), OFFER_VALUES, "offer", report)
-              for part in read_cell(row, "offers").split(",") if part.strip()]
+              for part in read_cell(source, row, "offers").split(",") if part.strip()]
 
     member = {
         "email": email,
         "full_name": full_name,
-        "course": normalize_course(read_cell(row, "course")) or None,
+        "course": normalize_course(read_cell(source, row, "course")) or None,
         "phone": phone,
         "linkedin_url": linkedin,
-        "company": read_cell(row, "company") or None,
-        "job_title": read_cell(row, "job_title") or None,
-        "field": map_choice(read_cell(row, "field"), FIELD_VALUES, "field", report),
-        "seniority": map_choice(read_cell(row, "seniority"), SENIORITY_VALUES, "seniority", report),
-        "location": read_cell(row, "location") or None,
-        "education": read_cell(row, "education") or None,
-        "bio": limited_text(row, "bio", report),
-        "seeking": limited_text(row, "seeking", report),
-        "skills": sorted({s.strip() for s in read_cell(row, "skills").split(",") if s.strip()}),
+        "company": read_cell(source, row, "company") or None,
+        "job_title": read_cell(source, row, "job_title") or None,
+        "field": map_choice(read_cell(source, row, "field"), FIELD_VALUES, "field", report),
+        "seniority": map_choice(read_cell(source, row, "seniority"), SENIORITY_VALUES, "seniority", report),
+        "location": read_cell(source, row, "location") or None,
+        "education": read_cell(source, row, "education") or None,
+        "bio": limited_text(source, row, "bio", report),
+        "seeking": limited_text(source, row, "seeking", report),
+        "skills": sorted({s.strip() for s in read_cell(source, row, "skills").split(",") if s.strip()}),
         "offers": sorted({o for o in offers if o is not None}),
-        "contact_prefs": parse_contact_prefs(read_cell(row, "contact_prefs")),
-        "looking_for_job": read_cell(row, "looking_for_job").lower() in YES_VALUES,
+        "contact_prefs": parse_contact_prefs(read_cell(source, row, "contact_prefs")),
+        "looking_for_job": read_cell(source, row, "looking_for_job").lower() in YES_VALUES,
         "updated_at": updated_at,
     }
     return (None if report.fatal else member), report
 
 
-def check_headers(headers):
-    missing = [f'{column}: "{header}"' for column, header in COLUMN_MAP.items()
-               if header is not None and header not in headers]
-    missing += [f"{column}: mapped to None but required" for column in REQUIRED if COLUMN_MAP[column] is None]
-    if missing:
-        sys.exit("These COLUMN_MAP headers are not in the CSV:\n  " + "\n  ".join(missing)
-                 + "\n\nThe CSV headers are:\n  " + "\n  ".join(h for h in headers if h))
+def detect_source(headers):
+    """Returns the layout whose mapped headers are all present; exits listing the real headers otherwise."""
+    for source in SOURCES.values():
+        if all(header in headers for header in source["columns"].values() if header is not None):
+            return source
+    sys.exit("The CSV headers match no known layout (see SOURCES in this script). The CSV headers are:\n  "
+             + "\n  ".join(h for h in headers if h))
 
 
 def pick_duplicate(existing, candidate, line, messages):
-    """Same email twice: the newer timestamp wins; without timestamps the later row wins."""
+    """Same email twice: the newer timestamp wins (people re-submit the form to update); without timestamps
+    the later row wins."""
     messages.append(f"line {line}: duplicate email {candidate['email']}, keeping the "
                     + ("newer" if existing["updated_at"] and candidate["updated_at"] else "later") + " row")
     if existing["updated_at"] and candidate["updated_at"]:
@@ -306,18 +299,20 @@ def main():
     members_by_email = {}
     with open(args.csv_path, newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle, restval="")
-        check_headers(reader.fieldnames)
+        reader.fieldnames = [normalize_header(header) for header in reader.fieldnames]
+        source = detect_source(reader.fieldnames)
         for line, row in enumerate(reader, start=2):
             if all(is_empty(value or "") for value in row.values()):
                 continue
-            member, report = convert_row(row, line)
+            member, report = convert_row(source, row, line)
             messages += report.messages()
             has_problems = has_problems or bool(report.fatal or report.value)
             if member is None:
                 continue
             email = member["email"]
             if email in members_by_email:
-                has_problems = True
+                # Re-submitting the form is how people updated their details, so with timestamps it's expected.
+                has_problems = has_problems or member["updated_at"] is None
                 members_by_email[email] = pick_duplicate(members_by_email[email], member, line, messages)
             else:
                 members_by_email[email] = member

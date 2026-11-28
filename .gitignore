@@ -3,3 +3,5 @@ node_modules/
 *.sql.local
 import.sql
 members*.csv
+__pycache__/
+*.pyc

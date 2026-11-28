@@ -32,7 +32,7 @@ const HEBREW_LETTER_VALUES = Object.fromEntries([...'אבגדהוזחטיכךל�
 // anything else (115, 132-ח, סימולטורית) is kept as written. A numeral has 1–4 letters in non-increasing value.
 export function normalizeCourse(raw) {
   const text = raw.trim();
-  const letters = text.replace(/["'׳״]/g, '');
+  const letters = text.replace(/["'׳״“”‘’]/g, '');
   if (/^[א-ת]{1,4}$/.test(letters)) {
     const values = [...letters].map((letter) => HEBREW_LETTER_VALUES[letter]);
     if (values.every((value, index) => index === 0 || values[index - 1] >= value)) {

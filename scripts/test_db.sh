@@ -33,3 +33,9 @@ fi
 python3 "$repo_dir/scripts/import_sheet.py" --lenient "$fixture" > "$import_sql" 2>/dev/null
 chmod a+r "$import_sql"
 "${psql_cmd[@]}" -v import_file="$import_sql" -f "$repo_dir/supabase/tests/import_test.sql"
+
+# The Google Form export: US dates, re-submissions (newest wins) — must import cleanly in strict mode.
+form_sql="$work_dir/form.sql"
+python3 "$repo_dir/scripts/import_sheet.py" "$repo_dir/supabase/tests/fixtures/form_sample.csv" > "$form_sql" 2>/dev/null
+chmod a+r "$form_sql"
+"${psql_cmd[@]}" -v import_file="$form_sql" -f "$repo_dir/supabase/tests/import_form_test.sql"
